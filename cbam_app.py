@@ -1,193 +1,146 @@
 import streamlit as st
 import pandas as pd
-from fpdf import FPDF
 from datetime import datetime
+from io import BytesIO
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.lib import colors
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib import fonts
+from reportlab.lib.units import inch
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase import pdfmetrics
 
-# ==========================================================
-# CBAM OFFICIAL REFERENCE SETTINGS
-# Prepared in accordance with Regulation (EU) 2023/956
-# ==========================================================
+# =====================================================
+# CBAM PARAMETRELERİ
+# =====================================================
 
-SECTOR_FACTORS = {
-    "Cement": 0.82,
-    "Iron & Steel": 2.10,
-    "Aluminium": 1.60,
-    "Fertilizer": 1.50
+SEKTOR_KATSAYI = {
+    "Çimento": 0.82,
+    "Demir-Çelik": 2.10,
+    "Alüminyum": 1.60,
+    "Gübre": 1.50
 }
 
-FUEL_FACTORS = {
-    "Natural Gas": 1.00,
-    "Coal": 1.25,
-    "Electricity": 0.45
+YAKIT_KATSAYI = {
+    "Doğalgaz": 1.00,
+    "Kömür": 1.25,
+    "Elektrik": 0.45
 }
 
-CARBON_PRICE = 80  # EUR per tCO2 (EU ETS reference)
+KARBON_FIYAT = 80  # EUR / tCO2
 
-# ==========================================================
-# PAGE CONFIG
-# ==========================================================
+# =====================================================
+# STREAMLIT AYARI
+# =====================================================
 
-st.set_page_config(
-    page_title="CBAM Reporting System",
-    layout="centered"
-)
+st.set_page_config(page_title="CBAM Raporlama Sistemi", layout="centered")
 
-st.title("CBAM Emission & Financial Exposure Tool")
-st.caption("Prepared in accordance with Regulation (EU) 2023/956")
+st.title("CBAM Emisyon ve Maliyet Hesaplama Aracı")
+st.caption("Hesaplamalar AB 2023/956 sayılı yönetmelik baz alınarak hazırlanmıştır.")
 
-# ==========================================================
-# COMPANY INFORMATION
-# ==========================================================
+st.header("1. Şirket Bilgileri")
 
-st.header("1. Company Information")
+sirket = st.text_input("Şirket Adı")
+email = st.text_input("E-posta")
+telefon = st.text_input("Telefon")
+sehir = st.text_input("Şehir")
 
-company = st.text_input("Company Name")
-email = st.text_input("Contact Email")
-phone = st.text_input("Phone Number")
-city = st.text_input("City / Country")
+st.header("2. Üretim ve Emisyon Bilgileri")
 
-# ==========================================================
-# PRODUCTION DATA
-# ==========================================================
+sektor = st.selectbox("Sektör", list(SEKTOR_KATSAYI.keys()))
+yakit = st.selectbox("Kullanılan Yakıt Türü", list(YAKIT_KATSAYI.keys()))
+miktar = st.number_input("Yıllık Üretim Miktarı (ton)", min_value=0.0)
 
-st.header("2. Production & Emission Data")
+if st.button("CBAM Hesapla ve PDF Oluştur"):
 
-sector = st.selectbox("Sector", list(SECTOR_FACTORS.keys()))
-fuel = st.selectbox("Fuel Type Used in Production", list(FUEL_FACTORS.keys()))
-quantity = st.number_input("Annual Production Quantity (tonnes)", min_value=0.0)
+    sektor_k = SEKTOR_KATSAYI[sektor]
+    yakit_k = YAKIT_KATSAYI[yakit]
 
-# ==========================================================
-# CALCULATION
-# ==========================================================
+    gomulu_emisyon = miktar * sektor_k * yakit_k
+    cbam_maliyet = gomulu_emisyon * KARBON_FIYAT
+    cbam_2034 = cbam_maliyet
 
-if st.button("Calculate CBAM Exposure"):
+    st.success(f"Gömülü Emisyon: {gomulu_emisyon:,.2f} tCO₂")
+    st.success(f"Tahmini CBAM Maliyeti: {cbam_maliyet:,.2f} EUR")
+    st.warning(f"2034 Projeksiyon Maliyeti: {cbam_2034:,.2f} EUR")
 
-    sector_factor = SECTOR_FACTORS[sector]
-    fuel_factor = FUEL_FACTORS[fuel]
-
-    embedded_emission = quantity * sector_factor * fuel_factor
-    cbam_cost_current = embedded_emission * CARBON_PRICE
-
-    # 2034 full implementation projection
-    cbam_cost_2034 = cbam_cost_current
-
-    # ------------------------------------------------------
-    # RESULTS DISPLAY
-    # ------------------------------------------------------
-
-    st.success(f"Embedded Emissions: {embedded_emission:,.2f} tCO₂")
-    st.success(f"Estimated CBAM Cost (Current ETS Reference): {cbam_cost_current:,.2f} EUR")
-    st.warning(f"Projected CBAM Cost in 2034 (Full Implementation): {cbam_cost_2034:,.2f} EUR")
-
-    # Chart
-    projection_df = pd.DataFrame({
-        "Phase": ["Current Phase", "2034 Full Implementation"],
-        "CBAM Cost (EUR)": [cbam_cost_current, cbam_cost_2034]
+    grafik_df = pd.DataFrame({
+        "Dönem": ["Mevcut", "2034"],
+        "CBAM Maliyeti (EUR)": [cbam_maliyet, cbam_2034]
     })
 
-    st.bar_chart(projection_df.set_index("Phase"))
+    st.bar_chart(grafik_df.set_index("Dönem"))
 
-    # ======================================================
-    # PDF GENERATION (AB STYLE STRUCTURE)
-    # ======================================================
+    # =====================================================
+    # PROFESYONEL PDF (REPORTLAB)
+    # =====================================================
 
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(buffer)
 
-    # TITLE
-    pdf.set_font("Arial", "B", 14)
-    pdf.cell(0, 10, "CARBON BORDER ADJUSTMENT MECHANISM (CBAM)", ln=True, align="C")
+    elements = []
+    styles = getSampleStyleSheet()
 
-    pdf.set_font("Arial", size=10)
-    pdf.cell(0, 8,
-             "Report prepared in accordance with Regulation (EU) 2023/956",
-             ln=True, align="C")
+    elements.append(Paragraph("<b>CBAM RAPORU</b>", styles["Title"]))
+    elements.append(Spacer(1, 0.3 * inch))
 
-    pdf.ln(6)
+    elements.append(Paragraph(
+        "Hesaplamalar AB 2023/956 sayılı yönetmelik baz alınarak hazırlanmıştır.",
+        styles["Normal"]
+    ))
+    elements.append(Spacer(1, 0.3 * inch))
 
-    # SECTION 1
-    pdf.set_font("Arial", "B", 11)
-    pdf.cell(0, 8, "1. Company Information", ln=True)
+    elements.append(Paragraph("<b>1. Şirket Bilgileri</b>", styles["Heading2"]))
+    elements.append(Spacer(1, 0.2 * inch))
 
-    pdf.set_font("Arial", size=10)
-    pdf.cell(0, 7, f"Company Name: {company}", ln=True)
-    pdf.cell(0, 7, f"Location: {city}", ln=True)
-    pdf.cell(0, 7, f"Contact Email: {email}", ln=True)
-    pdf.cell(0, 7, f"Contact Phone: {phone}", ln=True)
+    sirket_tablosu = Table([
+        ["Şirket Adı", sirket],
+        ["Şehir", sehir],
+        ["E-posta", email],
+        ["Telefon", telefon],
+    ])
 
-    pdf.ln(4)
+    sirket_tablosu.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.whitesmoke),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey)
+    ]))
 
-    # SECTION 2
-    pdf.set_font("Arial", "B", 11)
-    pdf.cell(0, 8, "2. Product and Production Information", ln=True)
+    elements.append(sirket_tablosu)
+    elements.append(Spacer(1, 0.3 * inch))
 
-    pdf.set_font("Arial", size=10)
-    pdf.cell(0, 7, f"Sector: {sector}", ln=True)
-    pdf.cell(0, 7, f"Fuel Type: {fuel}", ln=True)
-    pdf.cell(0, 7, f"Annual Production Volume: {quantity} tonnes", ln=True)
+    elements.append(Paragraph("<b>2. Hesaplama Sonuçları</b>", styles["Heading2"]))
+    elements.append(Spacer(1, 0.2 * inch))
 
-    pdf.ln(4)
+    sonuc_tablosu = Table([
+        ["Sektör", sektor],
+        ["Yakıt Türü", yakit],
+        ["Üretim (ton)", f"{miktar:,.2f}"],
+        ["Gömülü Emisyon (tCO₂)", f"{gomulu_emisyon:,.2f}"],
+        ["CBAM Maliyeti (EUR)", f"{cbam_maliyet:,.2f}"],
+        ["2034 Projeksiyonu (EUR)", f"{cbam_2034:,.2f}"]
+    ])
 
-    # SECTION 3
-    pdf.set_font("Arial", "B", 11)
-    pdf.cell(0, 8, "3. Embedded Emissions Calculation", ln=True)
+    sonuc_tablosu.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ('BACKGROUND', (0, 0), (-1, 0), colors.whitesmoke)
+    ]))
 
-    pdf.set_font("Arial", size=10)
-    pdf.multi_cell(
-        0,
-        7,
-        f"Embedded emissions are calculated using default emission factors "
-        f"in line with Regulation (EU) 2023/956.\n\n"
-        f"Sector Emission Factor: {sector_factor}\n"
-        f"Fuel Adjustment Factor: {fuel_factor}\n\n"
-        f"Total Embedded Emissions: {embedded_emission:,.2f} tCO₂"
+    elements.append(sonuc_tablosu)
+    elements.append(Spacer(1, 0.5 * inch))
+
+    elements.append(Paragraph(
+        "<b>Sorumluluk Reddi:</b> Bu rapor bilgilendirme amaçlıdır. "
+        "Nihai CBAM yükümlülükleri doğrulanmış resmi emisyon verilerine göre değişebilir.",
+        styles["Normal"]
+    ))
+
+    doc.build(elements)
+
+    buffer.seek(0)
+
+    st.download_button(
+        label="PDF Raporunu İndir",
+        data=buffer,
+        file_name=f"CBAM_Rapor_{datetime.now().year}.pdf",
+        mime="application/pdf"
     )
-
-    pdf.ln(4)
-
-    # SECTION 4
-    pdf.set_font("Arial", "B", 11)
-    pdf.cell(0, 8, "4. Financial Impact & 2034 Projection", ln=True)
-
-    pdf.set_font("Arial", size=10)
-    pdf.multi_cell(
-        0,
-        7,
-        f"Based on an EU ETS reference carbon price of {CARBON_PRICE} EUR/tCO₂, "
-        f"the estimated CBAM exposure is:\n\n"
-        f"Estimated Current CBAM Cost: {cbam_cost_current:,.2f} EUR\n"
-        f"Estimated 2034 CBAM Cost (Full Implementation): {cbam_cost_2034:,.2f} EUR\n\n"
-        f"The 2034 projection assumes full phase-out of free allowances "
-        f"in accordance with the CBAM transitional timeline."
-    )
-
-    pdf.ln(6)
-
-    # DISCLAIMER
-    pdf.set_font("Arial", "B", 10)
-    pdf.cell(0, 7, "Legal Disclaimer", ln=True)
-
-    pdf.set_font("Arial", size=9)
-    pdf.multi_cell(
-        0,
-        6,
-        "This report is prepared for informational purposes only. "
-        "Calculations are based on default emission factors and publicly "
-        "available reference data as foreseen under Regulation (EU) 2023/956. "
-        "This document does not constitute legal, regulatory, or financial advice. "
-        "Final CBAM obligations may vary depending on verified emissions data "
-        "and future regulatory updates."
-    )
-
-    # SAVE PDF
-    filename = f"CBAM_Report_{company}_{datetime.now().year}.pdf"
-    pdf.output(filename)
-
-    with open(filename, "rb") as file:
-        st.download_button(
-            label="Download Official CBAM Report (PDF)",
-            data=file,
-            file_name=filename,
-            mime="application/pdf"
-        )
